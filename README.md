@@ -5,7 +5,7 @@
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 [![Go Version](https://img.shields.io/github/go-mod/go-version/movaltech/cofacture)](go.mod)
 
-A Go library for Colombian DIAN electronic invoicing: UBL 2.1 document generation, XAdES-EPES digital signing, CUFE/CUDE/CUDS/CUNE computation, and a SOAP client for DIAN's `WcfDianCustomerServices` web services.
+A Go library for Colombian DIAN electronic documents: UBL 2.1 invoices, notes, support documents, Documento Equivalente and RADIAN events, the electronic payroll, XAdES-EPES digital signing, CUFE/CUDE/CUDS/CUNE computation, reading the documents a company receives, and a SOAP client for DIAN's `WcfDianCustomerServices` web services.
 
 `cofacture` is a **library, not a platform** — no database, no HTTP server, no opinion about how you store your data. You feed it plain Go structs; it hands back signed XML, ready to package and send. You own the pipeline (build → hash → sign → zip → send): nothing here retries on your behalf, persists a consecutive number, or validates a catalog code before putting it where the technical annex says it goes.
 
@@ -13,13 +13,14 @@ A Go library for Colombian DIAN electronic invoicing: UBL 2.1 document generatio
 
 ## Features
 
-- **Full document coverage** — Electronic Sales Invoice, Credit Note, Debit Note, Support Document, Adjustment Note to the Support Document, Attached Document, the five RADIAN acceptance/rejection events, Individual Electronic Payroll, and Documento Equivalente Electrónico (POS ticket and its other sub-types).
+- **Full document coverage** — Electronic Sales Invoice, Credit Note, Debit Note, Support Document, Adjustment Note to the Support Document, Attached Document, the five RADIAN acceptance/rejection events, Documento Equivalente Electrónico (POS ticket and its other sub-types), and the electronic payroll.
+- **Electronic payroll** — the Documento Soporte de Pago de Nómina Electrónica (`NominaIndividual`) with every earning and deduction of XSD 1.0.6 (overtime and surcharges, vacations, incapacities, leaves, bonuses, severance, loans, withholding…), its Nota de Ajuste (`NominaIndividualDeAjuste`) that replaces or deletes an earlier one, their CUNE, and the text of the QR printed on a payslip.
 - **Percentage and nominal taxes** — IVA, INC, ICUI and the like as a percentage of a taxable base; IBUA (sugary drinks), ICL, INPP, plastic bags and fuels as a value per unit (`cbc:BaseUnitMeasure`/`cbc:PerUnitAmount`), at header and line level.
 - **Discounts, charges, advance payments and withholdings** — `cac:AllowanceCharge` at line and document level, `cac:PrepaidPayment`, and `cac:WithholdingTaxTotal`, each placed where the schema of every document type puts it.
 - **XAdES-EPES signing** — inclusive C14N 1.0 canonicalization, RSA-SHA256, DIAN's fixed signature policy, built from PEM or PKCS#12 (`.p12`/`.pfx`) certificates.
 - **Hash formulas verified against DIAN's own published worked examples** (Technical Annex 1.9), not just internal regression tests — CUFE, CUDE, CUDS, and CUNE each have a dedicated test reproducing DIAN's official example.
 - **SOAP 1.2 + WS-Security client** implementing 16 operations of the `WcfDianCustomerServices` contract: `SendBillSync`, `SendBillAsync`, `SendBillAttachmentAsync`, `SendTestSetAsync`, `GetStatus`, `GetStatusZip`, `GetNumberingRange`, `SendNominaSync`, `SendNominaSyncTestSet`, `SendEventUpdateStatus`, `GetStatusEvent`, `GetAcquirer`, `GetXmlByDocumentKey`, `GetReferenceNotes`, `GetDocumentInfo`, `GetExchangeEmails`.
-- **Reading received documents** — the `reader` package reads what a supplier sends (the AttachedDocument, the bare signed Invoice/CreditNote/DebitNote, or the ZIP with its PDF) into plain Go values, and `signer.Verify` checks its XAdES signature.
+- **Reading received documents** — the `reader` package reads what a supplier sends (the AttachedDocument, the bare signed Invoice/CreditNote/DebitNote, or the ZIP with its PDF) into plain Go values, and `signer.Verify` checks its XAdES signature, made with inclusive or exclusive C14N as technology providers sign.
 - **Response interpretation** — DIAN's validation messages are parsed into a structured `Result` (rejections vs. informational notices), ready to branch on.
 
 ---
@@ -162,6 +163,8 @@ func main() {
 
 Every other document type follows the same shape — build the domain model, compute its hash (`cude.Compute`, `cuds.Compute`, `event.Compute`, or `payroll.Cune` in place of `cufe.Compute`), build the XML tree with the matching builder (`builder.BuildSupportDocument` / `builder.BuildCreditNote` / `builder.BuildDebitNote` / `builder.BuildAdjustmentNote` / `payroll.Build`), sign, package, and send. See [Document coverage](#document-coverage) below for the full list and [Package map](#package-map) for where each piece lives.
 
+A payroll document is `payroll.Build` (or `payroll.BuildReplace` / `payroll.BuildDelete` for its Nota de Ajuste) with `payroll.Cune` (`payroll.CuneDelete` for a deleting note) in place of `cufe.Compute`, signed the same way, named with `payroll.XMLFileName` / `payroll.AdjustXMLFileName` / `payroll.ZIPFileName`, and sent with `SendNominaSync` (`SendNominaSyncTestSet` in habilitación). It is one document per employee and month, whatever the pay frequency; the amounts are the caller's, already settled.
+
 RADIAN events (`builder.BuildAcuseRecibo` and its four siblings) follow a related but not identical shape: `event.Compute` instead of `cufe.Compute`, `Sender`/`Receiver` instead of `Supplier`/`Customer`, and a `DocumentReference` pointing at the document the event applies to instead of a `BillingReference`. The event's QR is built from the *referenced* document's CUFE (`qr.URL(ev.EnvironmentCode, ev.DocumentReference.CUFE)`), not from the event's own CUDE.
 
 A Documento Equivalente Electrónico (e.g. a POS ticket) is `builder.BuildInvoice` and `cude.Compute` again — same `domain.Document`, same pipeline as above — with five fields set differently: `ProfileID: "DIAN 2.1: Documento Equivalente POS"`, `OperationTypeCode: "10"` (this is what ends up as the `cbc:CustomizationID` XML element — the struct field is named after the DIAN concept it represents, not the element it renders to), `DocumentTypeCode: "20"` (the Technical Annex Documento Equivalente Electrónico V1.0, section 16.3, lists the codes for the other 9 sub-types), `HashType: "CUDE-SHA384"` (instead of `"CUFE-SHA384"`), and `softwarePIN` passed to `cude.Compute` where the invoice above passes `technicalKey` to `cufe.Compute`. Its Adjustment Notes are `builder.BuildCreditNote`/`BuildDebitNote` with `DocumentTypeCode`/`CreditNoteTypeCode` `"94"`/`"93"`, `OperationTypeCode` set to the *referenced* document's own type code (e.g. `"20"` for one adjusting a POS ticket), and `BillingReference.HashType` set to that referenced document's own hash scheme (`"CUDE-SHA384"` for a POS ticket, not `"CUFE-SHA384"`). The extensions of the equivalent document are optional fields of `domain.Document`, rendered only when set: `SoftwareManufacturer` (every equivalent document), and on the POS ticket `POSBuyerBenefits` and `POSCashRegister`; the annex requires all three on a POS ticket. In contingency the same document goes out with `DocumentTypeCode` `"07"` (issuer) or `"08"` (DIAN), its numbering range kept; for `"08"` the document carries an `AdditionalDocumentReferences` entry (rule DEAI01) and the acquirer gets an Attached Document built without `ValidationResults` (no ApplicationResponse).
@@ -180,7 +183,7 @@ A Documento Equivalente Electrónico (e.g. a POS ticket) is `builder.BuildInvoic
 | Attached Document (container for Invoice/Credit Note/Debit Note) | — | Built and independently signature-verified; delivered to the acquirer, not submitted to DIAN by design |
 | RADIAN events — Acuse de Recibo, Reclamo, Recibo del Bien, Aceptación Expresa, Aceptación Tácita | `030`–`034` | Built per the technical annex's field tables, signed and verified back end to end (CUDE, signature, ZIP); not yet submitted |
 | Received Invoice, Credit Note and Debit Note (and their AttachedDocument) | `01`, `91`, `92` | Read by `reader`; signature checked by `signer.Verify` against cofacture's own output and real invoices signed with a Camerfirma certificate |
-| Individual Electronic Payroll & Adjustment | `102`/`103`/`104` | Built and independently signature-verified; not yet submitted |
+| Documento Soporte de Pago de Nómina Electrónica, and its Nota de Ajuste (replace or delete) | `102` / `103` | Every element of XSD 1.0.6 built, validated against the schema and signed; not yet submitted |
 | Documento Equivalente Electrónico — POS ticket | `20` | Validated in habilitación with the POS extensions (software manufacturer, buyer benefits, cash register) |
 | Adjustment Notes to the Documento Equivalente (credit, debit) | `94`/`93` | Validated in habilitación (without line discounts or charges, whose order was fixed in 2.8.1) |
 | Documento Equivalente in contingency | `07`/`08` | Built per the annex (section 15); not yet submitted |
@@ -189,21 +192,53 @@ A Documento Equivalente Electrónico (e.g. a POS ticket) is `builder.BuildInvoic
 ### Design boundaries (not gaps)
 
 - **No catalog/reference-data validation** — tax types, unit codes, city/DANE codes, payment methods, etc. `cofacture` trusts the caller and only knows where a code goes in the XML, not whether it's valid.
-- **No graphic representation (RIDE/PDF) generator.** DIAN doesn't validate this over SOAP; it's outside this library's scope. The `qr` package only gives the text the annexes define for the printed QR (`qr.InvoiceText`, `qr.NoteText`, `qr.SupportDocumentText`, `qr.AdjustmentNoteText`); drawing the code and the document is the caller's job.
+- **No graphic representation (PDF) generator.** DIAN doesn't receive it, and its layout is the issuer's. The library gives the text of the printed QR (`qr.InvoiceText`, `qr.NoteText`, `qr.SupportDocumentText`, `qr.AdjustmentNoteText`, `payroll.QRText`); see [Graphic representation (PDF)](#graphic-representation-pdf) for how we suggest drawing the rest.
 - **No required-field validation.** Where an annex makes a field mandatory, the doc comment says so; the builder renders what it is given.
 - **No orchestration layer.** No single "send a document" call — you own numbering, idempotency, retry logic, and persisting consecutive numbers.
 
 ---
 
+## Graphic representation (PDF)
+
+DIAN does not receive the PDF, but the acquirer (or the employee) must get a graphic representation that shows what each annex lists. `cofacture` leaves the drawing to you, since the page is your brand's. This is the approach that has worked best for us; it is how the Cofacture platform prints invoices, POS tickets, cash receipts and payslips:
+
+1. **HTML and CSS templates** with Go's `html/template` (it escapes every value), one per layout: A4, half page, 80 mm ticket. Put everything inline (styles, fonts, the logo as a `data:` URL) and add a `Content-Security-Policy` that forbids loading anything, so a template never reaches the network and prints the same everywhere.
+2. **Print with headless Chromium** through the DevTools protocol, for example with [`chromedp`](https://github.com/chromedp/chromedp) and `page.PrintToPDF`, sizing the paper with `@page`. Keep one browser running and open a tab per document: the first PDF takes about a second, the next ones a few milliseconds; a fixed number of tabs bounds the memory.
+3. **The QR**: encode the text of `qr.InvoiceText`, `qr.NoteText`, `qr.SupportDocumentText`, `qr.AdjustmentNoteText` or `payroll.QRText` with any QR encoder (we use [`go-qrcode`](https://github.com/skip2/go-qrcode)) into a PNG `data:` URL. That text, not the plain URL of `sts:QRCode`, is what the annexes ask to print, and it never carries the software PIN.
+4. **Show what the annex asks**, read from the same values the XML was built from, so the PDF and the XML never disagree: the CUFE/CUDE/CUDS/CUNE, the numbering authorization of an invoice (resolution, range and dates), the issuer, the acquirer, the lines, taxes and totals, and the software provider (`SoftwareProvider` / `ProveedorXML`).
+5. **Regenerate it instead of storing it**: the signed XML (or your own record of it) is the document; the PDF can always be drawn again from it.
+
+---
+
 ## Catalog data
 
-`cofacture` intentionally doesn't ship or validate DIAN's reference catalogs (departments, municipalities, document types, tax types, and so on) — see [Design boundaries](#design-boundaries-not-gaps) above. If your application needs that data, [`dian-catalogs`](https://github.com/movaltech/dian-catalogs) is a separate, versioned JSON dataset compiled from DIAN's Technical Annex and public standard code lists — no dependency on this library, or on Go at all:
+`cofacture` trusts the caller with every code: it knows where a code goes in the XML, not whether it exists (see [Design boundaries](#design-boundaries-not-gaps)). Your application keeps its own reference data, or uses [`dian-catalogs`](https://github.com/movaltech/dian-catalogs), from the same family as this library: DIAN's tables, kept up to date with each annex, plus the yearly values a Colombian system needs. It has no dependency on `cofacture`.
+
+What it covers:
+
+- **The annexes' tables**: document, tax and identification types, fiscal responsibilities, payment methods and terms, units, credit and debit note concepts, discount and charge codes, tax rates, RADIAN events and claim reasons, and the electronic payroll's tables (period, contract, worker type, overtime, incapacity, adjustment note).
+- **Geography**: countries, departments and municipalities (DANE codes).
+- **Yearly and legal values**: UVT, minimum wage, transport allowance, plastic bag tax, withholding rates by period in force, the payroll's withholding table, contribution rates, overtime and surcharge rates by period, working time, ARL rates, Colombia's public holidays, and the social security administrators by PILA code.
+
+In Go, it embeds the JSON and looks it up in memory:
+
+```bash
+go get github.com/movaltech/dian-catalogs/v2
+```
+
+```go
+import catalogs "github.com/movaltech/dian-catalogs/v2"
+
+ok := catalogs.IsValid(catalogs.Municipalities, "11001")      // validate a code before building
+uvt, _ := catalogs.Get(catalogs.UVT, "2026")                  // uvt.ValueCents
+rates := catalogs.On(catalogs.WithholdingRates, "2026-07-01") // the rows in force on a date
+```
+
+Any other language reads the same JSON files, pinned to a release (never a branch, so a catalog update never changes behavior under you without notice):
 
 ```
-https://cdn.jsdelivr.net/gh/movaltech/dian-catalogs@v1.0.0/catalogs/departments.json
+https://cdn.jsdelivr.net/gh/movaltech/dian-catalogs@v2.5.0/catalogs/municipalities.json
 ```
-
-Always pin an exact version in the URL (`@v1.0.0`) rather than tracking a branch, so a future catalog update never changes behavior under you without notice.
 
 ---
 
@@ -217,7 +252,7 @@ Always pin an exact version in the URL (`@v1.0.0`) rather than tracking a branch
 | [`cude`](./cude) | Computes the CUDE for Credit Notes, Debit Notes, and Documento Equivalente Electrónico — same formula for all three, see the package's doc comment. |
 | [`cuds`](./cuds) | Computes the CUDS for the Support Document and its Adjustment Note. |
 | [`event`](./event) | Computes the CUDE for RADIAN events and holds their `ResponseCode` catalog and the Aceptación Tácita note template. |
-| [`payroll`](./payroll) | Builds `NominaIndividual` XML (a distinct, non-UBL schema) and computes the CUNE. |
+| [`payroll`](./payroll) | Builds the electronic payroll's `NominaIndividual` and its Nota de Ajuste `NominaIndividualDeAjuste` (a distinct, non-UBL schema, XSD 1.0.6), computes their CUNE, names their files and gives the text of the printed QR. Settling the payroll (what each amount is) is the caller's. |
 | [`securitycode`](./securitycode) | Computes `sts:SoftwareSecurityCode`. |
 | [`qr`](./qr) | Builds the search URL that goes in `sts:QRCode` and the text of the QR printed on the graphic representation (invoice, notes, support document and its adjustment note). The text never carries the software PIN. |
 | [`signer`](./signer) | XAdES-EPES signing (C14N 1.0, RSA-SHA256) plus certificate/key loading (PEM and PKCS#12), and `Verify`, which checks the signature of a received document (digests, signature value and the certificate `xades:SigningCertificate` names; not its chain of trust). |

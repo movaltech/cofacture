@@ -4,7 +4,7 @@
 package payroll
 
 import (
-	"fmt"
+	"errors"
 	"strconv"
 
 	"github.com/beevik/etree"
@@ -16,28 +16,139 @@ import (
 const (
 	nsNomina             = "dian:gov:co:facturaelectronica:NominaIndividual"
 	schemaLocationNomina = "dian:gov:co:facturaelectronica:NominaIndividual NominaIndividualElectronicaXSD.xsd"
+	nsAjuste             = "dian:gov:co:facturaelectronica:NominaIndividualDeAjuste"
+	schemaLocationAjuste = "dian:gov:co:facturaelectronica:NominaIndividualDeAjuste NominaIndividualDeAjusteElectronicaXSD.xsd"
 
 	// EncripCUNE is the fixed value of the InformacionGeneral/@EncripCUNE attribute.
 	EncripCUNE = "CUNE-SHA384"
-	// Version is the fixed value of the InformacionGeneral/@Version attribute.
+	// Version is InformacionGeneral/@Version of a NominaIndividual (rule NIE022).
 	Version = "V1.0: Documento Soporte de Pago de Nómina Electrónica"
+	// VersionAjuste is InformacionGeneral/@Version of a NominaIndividualDeAjuste (NIAE022).
+	VersionAjuste = "V1.0: Nota de Ajuste de Documento Soporte de Pago de Nómina Electrónica"
+
+	// TipoXML of table 5.5.7.
+	TipoNomina = "102"
+	TipoAjuste = "103"
+	// TipoNota of table 5.5.8.
+	NotaReemplazar = "1"
+	NotaEliminar   = "2"
 )
 
-// Build builds the XML tree of a NominaIndividual, with CUNE and CodigoQR already computed.
-// The document is not signed yet — call builder.SignaturePlaceholder + signer.Sign afterward,
-// same pipeline as invoices.
+// ErrAdjustmentType is returned by Build for a TipoXML other than "102": a Nota de Ajuste is
+// built with BuildReplace or BuildDelete.
+var ErrAdjustmentType = errors.New(`payroll: Build builds a NominaIndividual ("102"); build a Nota de Ajuste with BuildReplace or BuildDelete`)
+
+// Predecesor is the document a Nota de Ajuste replaces or deletes: its Numero, CUNE and
+// FechaGen.
+type Predecesor struct {
+	Numero   string
+	CUNE     string
+	FechaGen string // "2026-12-01"
+}
+
+// Build builds the XML tree of a NominaIndividual, with its CUNE, the software security code
+// (securitycode.Compute(softwareID, pin, n.Numero)) and the CodigoQR
+// (qr.URL(ambiente, cune)) already computed. The document is not signed yet: call
+// builder.SignaturePlaceholder and signer.Sign afterward, as for an invoice.
 //
-// The caller is responsible for computing:
-//   - n.DevengadosTotal / n.DeduccionesTotal / n.ComprobanteTotal (if not already computed)
-//   - The CUNE via Cune() and assigning it to n before calling Build
-//   - The SoftwareSC via securitycode.Compute(softwareID, pin, numDoc) and assigning it to n
-//   - The CodigoQR via qr.URL(ambiente, cune) and passing it as a parameter
+// The totals (DevengadosTotalCents, DeduccionesTotalCents, ComprobanteTotalCents) are the
+// caller's, the same ones it passes to Cune.
 func Build(n Nomina, cune, softwareSC, codigoQR string) (*etree.Document, error) {
+	switch n.TipoXML {
+	case "":
+		n.TipoXML = TipoNomina
+	case TipoNomina:
+	default:
+		return nil, ErrAdjustmentType
+	}
+	if n.Novedad && n.CUNENovedad == "" {
+		return nil, errors.New("payroll: a Novedad needs the CUNE it is about (CUNENovedad)")
+	}
+	doc, root := newDocument("NominaIndividual", nsNomina, schemaLocationNomina)
+	novedad := root.CreateElement("Novedad")
+	novedad.CreateAttr("CUNENov", n.CUNENovedad)
+	novedad.SetText(boolStr(n.Novedad))
+	if err := writeBody(root, n, Version, cune, softwareSC, codigoQR); err != nil {
+		return nil, err
+	}
+	return doc, nil
+}
+
+// BuildReplace builds a Nota de Ajuste that replaces pred (TipoNota "1"): n is the whole new
+// document, with its own number, CUNE (Cune with TipoXML "103") and totals.
+func BuildReplace(n Nomina, pred Predecesor, cune, softwareSC, codigoQR string) (*etree.Document, error) {
+	if pred.Numero == "" || pred.CUNE == "" || pred.FechaGen == "" {
+		return nil, errors.New("payroll: a replacement needs the predecessor's Numero, CUNE and FechaGen")
+	}
+	n.TipoXML = TipoAjuste
+	doc, root := newDocument("NominaIndividualDeAjuste", nsAjuste, schemaLocationAjuste)
+	root.CreateElement("TipoNota").SetText(NotaReemplazar)
+	r := root.CreateElement("Reemplazar")
+	predecessor(r, "ReemplazandoPredecesor", pred)
+	if err := writeBody(r, n, VersionAjuste, cune, softwareSC, codigoQR); err != nil {
+		return nil, err
+	}
+	return doc, nil
+}
+
+// Eliminacion is the data of a Nota de Ajuste that deletes a document: its own number, place
+// and generation, the provider and the employer, without employee or amounts.
+type Eliminacion struct {
+	Consecutivo, Prefijo, Numero string
+	Ambiente                     string
+	FechaGen, HoraGen            string
+	Pais, DepartamentoEstado     string
+	MunicipioCiudad, Idioma      string
+	SoftwareID                   string
+
+	ProveedorNIT, ProveedorDV, ProveedorRazonSocial                            string
+	ProveedorApellido1, ProveedorApellido2, ProveedorNombre1, ProveedorNombre2 string
+
+	Notas     string
+	Empleador Empleador
+}
+
+// BuildDelete builds a Nota de Ajuste that deletes pred (TipoNota "2"), sent when a document
+// went out by mistake. Its CUNE is CuneDelete's.
+func BuildDelete(e Eliminacion, pred Predecesor, cune, softwareSC, codigoQR string) (*etree.Document, error) {
+	if pred.Numero == "" || pred.CUNE == "" || pred.FechaGen == "" {
+		return nil, errors.New("payroll: a deletion needs the predecessor's Numero, CUNE and FechaGen")
+	}
+	doc, root := newDocument("NominaIndividualDeAjuste", nsAjuste, schemaLocationAjuste)
+	root.CreateElement("TipoNota").SetText(NotaEliminar)
+	el := root.CreateElement("Eliminar")
+	predecessor(el, "EliminandoPredecesor", pred)
+
+	seq := el.CreateElement("NumeroSecuenciaXML")
+	seq.CreateAttr("Prefijo", e.Prefijo)
+	seq.CreateAttr("Consecutivo", e.Consecutivo)
+	seq.CreateAttr("Numero", e.Numero)
+	place(el, e.Pais, e.DepartamentoEstado, e.MunicipioCiudad, e.Idioma)
+	provider(el, e.ProveedorRazonSocial, e.ProveedorApellido1, e.ProveedorApellido2, e.ProveedorNombre1, e.ProveedorNombre2,
+		e.ProveedorNIT, e.ProveedorDV, e.SoftwareID, softwareSC)
+	el.CreateElement("CodigoQR").SetText(codigoQR)
+	info := el.CreateElement("InformacionGeneral")
+	info.CreateAttr("Version", VersionAjuste)
+	info.CreateAttr("Ambiente", e.Ambiente)
+	info.CreateAttr("TipoXML", TipoAjuste)
+	info.CreateAttr("CUNE", cune)
+	info.CreateAttr("EncripCUNE", EncripCUNE)
+	info.CreateAttr("FechaGen", e.FechaGen)
+	info.CreateAttr("HoraGen", e.HoraGen)
+	if e.Notas != "" {
+		el.CreateElement("Notas").SetText(e.Notas)
+	}
+	employer(el, e.Empleador)
+	return doc, nil
+}
+
+// newDocument starts a payroll document with its namespaces and the empty extension the
+// signature goes in (a payroll document has no DianExtensions).
+func newDocument(name, ns, schemaLocation string) (*etree.Document, *etree.Element) {
 	doc := etree.NewDocument()
 	doc.CreateProcInst("xml", `version="1.0" encoding="UTF-8" standalone="no"`)
-
-	root := doc.CreateElement("NominaIndividual")
-	root.CreateAttr("xmlns", nsNomina)
+	root := doc.CreateElement(name)
+	root.CreateAttr("xmlns", ns)
 	root.CreateAttr("xmlns:xs", ubl.NSXsi)
 	root.CreateAttr("xmlns:ds", ubl.NSDs)
 	root.CreateAttr("xmlns:ext", ubl.NSExt)
@@ -45,31 +156,65 @@ func Build(n Nomina, cune, softwareSC, codigoQR string) (*etree.Document, error)
 	root.CreateAttr("xmlns:xades141", ubl.NSXades141)
 	root.CreateAttr("xmlns:xsi", ubl.NSXsi)
 	root.CreateAttr("SchemaLocation", "")
-	root.CreateAttr("xsi:schemaLocation", schemaLocationNomina)
+	root.CreateAttr("xsi:schemaLocation", schemaLocation)
+	root.CreateElement("ext:UBLExtensions").CreateElement("ext:UBLExtension").CreateElement("ext:ExtensionContent")
+	return doc, root
+}
 
-	// ext:UBLExtensions — just an empty ext:UBLExtension reserved for the signature.
-	// (NominaIndividual has no DianExtensions: its equivalents are ProveedorXML, CodigoQR, etc.)
-	root.CreateElement("ext:UBLExtensions").
-		CreateElement("ext:UBLExtension").
-		CreateElement("ext:ExtensionContent")
+func predecessor(parent *etree.Element, name string, p Predecesor) {
+	el := parent.CreateElement(name)
+	el.CreateAttr("NumeroPred", p.Numero)
+	el.CreateAttr("CUNEPred", p.CUNE)
+	el.CreateAttr("FechaGenPred", p.FechaGen)
+}
 
-	// Novedad marks this document as an adjustment ("novedad") of a previously submitted
-	// NominaIndividual — true for TipoXML "103"/"104", false for a normal "102" payroll.
-	// CUNENov must carry the original document's CUNE when this is an adjustment.
-	isAdjustment := n.TipoXML == "103" || n.TipoXML == "104"
-	if isAdjustment && n.CUNENovedad == "" {
-		return nil, fmt.Errorf("payroll: CUNENovedad is required when TipoXML is an adjustment (\"103\"/\"104\")")
+func place(parent *etree.Element, pais, departamento, municipio, idioma string) {
+	el := parent.CreateElement("LugarGeneracionXML")
+	el.CreateAttr("Pais", pais)
+	el.CreateAttr("DepartamentoEstado", departamento)
+	el.CreateAttr("MunicipioCiudad", municipio)
+	el.CreateAttr("Idioma", idioma)
+}
+
+func provider(parent *etree.Element, razon, ap1, ap2, nom1, nom2, nit, dv, softwareID, softwareSC string) {
+	el := parent.CreateElement("ProveedorXML")
+	el.CreateAttr("RazonSocial", razon)
+	el.CreateAttr("PrimerApellido", ap1)
+	el.CreateAttr("SegundoApellido", ap2)
+	el.CreateAttr("PrimerNombre", nom1)
+	el.CreateAttr("OtrosNombres", nom2)
+	el.CreateAttr("NIT", nit)
+	el.CreateAttr("DV", dv)
+	el.CreateAttr("SoftwareID", softwareID)
+	el.CreateAttr("SoftwareSC", softwareSC)
+}
+
+func employer(parent *etree.Element, e Empleador) {
+	el := parent.CreateElement("Empleador")
+	el.CreateAttr("RazonSocial", e.RazonSocial)
+	el.CreateAttr("PrimerApellido", e.PrimerApellido)
+	el.CreateAttr("SegundoApellido", e.SegundoApellido)
+	el.CreateAttr("PrimerNombre", e.PrimerNombre)
+	el.CreateAttr("OtrosNombres", e.OtrosNombres)
+	el.CreateAttr("NIT", e.NIT)
+	el.CreateAttr("DV", e.DV)
+	el.CreateAttr("Pais", e.Pais)
+	el.CreateAttr("DepartamentoEstado", e.Departamento)
+	el.CreateAttr("MunicipioCiudad", e.Municipio)
+	el.CreateAttr("Direccion", e.Direccion)
+}
+
+// writeBody writes what a NominaIndividual and a replacing Nota de Ajuste share, from Periodo
+// to ComprobanteTotal.
+func writeBody(parent *etree.Element, n Nomina, version, cune, softwareSC, codigoQR string) error {
+	if len(n.FechasPago) == 0 {
+		return errors.New("payroll: FechasPago must not be empty")
 	}
-	novedad := root.CreateElement("Novedad")
-	novedad.CreateAttr("CUNENov", n.CUNENovedad)
-	novedad.SetText(boolStr(isAdjustment))
-
-	// Periodo
 	fecRetiro := n.FechaRetiro
 	if fecRetiro == "" {
 		fecRetiro = "9999-12-31"
 	}
-	periodo := root.CreateElement("Periodo")
+	periodo := parent.CreateElement("Periodo")
 	periodo.CreateAttr("FechaIngreso", n.FechaIngreso)
 	periodo.CreateAttr("FechaRetiro", fecRetiro)
 	periodo.CreateAttr("FechaLiquidacionInicio", n.FechaLiquidacionInicio)
@@ -77,38 +222,19 @@ func Build(n Nomina, cune, softwareSC, codigoQR string) (*etree.Document, error)
 	periodo.CreateAttr("TiempoLaborado", strconv.Itoa(n.TiempoLaborado))
 	periodo.CreateAttr("FechaGen", n.FechaGen)
 
-	// NumeroSecuenciaXML
-	numSeq := root.CreateElement("NumeroSecuenciaXML")
-	numSeq.CreateAttr("CodigoTrabajador", n.Trabajador.CodigoTrabajador)
-	numSeq.CreateAttr("Prefijo", n.Prefijo)
-	numSeq.CreateAttr("Consecutivo", n.Consecutivo)
-	numSeq.CreateAttr("Numero", n.Numero)
+	seq := parent.CreateElement("NumeroSecuenciaXML")
+	seq.CreateAttr("CodigoTrabajador", n.Trabajador.CodigoTrabajador)
+	seq.CreateAttr("Prefijo", n.Prefijo)
+	seq.CreateAttr("Consecutivo", n.Consecutivo)
+	seq.CreateAttr("Numero", n.Numero)
 
-	// LugarGeneracionXML
-	lugar := root.CreateElement("LugarGeneracionXML")
-	lugar.CreateAttr("Pais", n.Pais)
-	lugar.CreateAttr("DepartamentoEstado", n.DepartamentoEstado)
-	lugar.CreateAttr("MunicipioCiudad", n.MunicipioCiudad)
-	lugar.CreateAttr("Idioma", n.Idioma)
+	place(parent, n.Pais, n.DepartamentoEstado, n.MunicipioCiudad, n.Idioma)
+	provider(parent, n.ProveedorRazonSocial, n.ProveedorApellido1, n.ProveedorApellido2, n.ProveedorNombre1, n.ProveedorNombre2,
+		n.ProveedorNIT, n.ProveedorDV, n.SoftwareID, softwareSC)
+	parent.CreateElement("CodigoQR").SetText(codigoQR)
 
-	// ProveedorXML
-	proveedor := root.CreateElement("ProveedorXML")
-	proveedor.CreateAttr("RazonSocial", n.ProveedorRazonSocial)
-	proveedor.CreateAttr("PrimerApellido", n.ProveedorApellido1)
-	proveedor.CreateAttr("SegundoApellido", n.ProveedorApellido2)
-	proveedor.CreateAttr("PrimerNombre", n.ProveedorNombre1)
-	proveedor.CreateAttr("OtrosNombres", n.ProveedorNombre2)
-	proveedor.CreateAttr("NIT", n.ProveedorNIT)
-	proveedor.CreateAttr("DV", n.ProveedorDV)
-	proveedor.CreateAttr("SoftwareID", n.SoftwareID)
-	proveedor.CreateAttr("SoftwareSC", softwareSC)
-
-	// CodigoQR
-	root.CreateElement("CodigoQR").SetText(codigoQR)
-
-	// InformacionGeneral
-	info := root.CreateElement("InformacionGeneral")
-	info.CreateAttr("Version", Version)
+	info := parent.CreateElement("InformacionGeneral")
+	info.CreateAttr("Version", version)
 	info.CreateAttr("Ambiente", n.Ambiente)
 	info.CreateAttr("TipoXML", n.TipoXML)
 	info.CreateAttr("CUNE", cune)
@@ -119,27 +245,12 @@ func Build(n Nomina, cune, softwareSC, codigoQR string) (*etree.Document, error)
 	info.CreateAttr("TipoMoneda", n.TipoMoneda)
 	info.CreateAttr("TRM", n.TRM)
 
-	// Notas (optional)
 	if n.Notas != "" {
-		root.CreateElement("Notas").SetText(n.Notas)
+		parent.CreateElement("Notas").SetText(n.Notas)
 	}
+	employer(parent, n.Empleador)
 
-	// Empleador
-	emp := root.CreateElement("Empleador")
-	emp.CreateAttr("RazonSocial", n.Empleador.RazonSocial)
-	emp.CreateAttr("PrimerApellido", n.Empleador.PrimerApellido)
-	emp.CreateAttr("SegundoApellido", n.Empleador.SegundoApellido)
-	emp.CreateAttr("PrimerNombre", n.Empleador.PrimerNombre)
-	emp.CreateAttr("OtrosNombres", n.Empleador.OtrosNombres)
-	emp.CreateAttr("NIT", n.Empleador.NIT)
-	emp.CreateAttr("DV", n.Empleador.DV)
-	emp.CreateAttr("Pais", n.Empleador.Pais)
-	emp.CreateAttr("DepartamentoEstado", n.Empleador.Departamento)
-	emp.CreateAttr("MunicipioCiudad", n.Empleador.Municipio)
-	emp.CreateAttr("Direccion", n.Empleador.Direccion)
-
-	// Trabajador
-	trab := root.CreateElement("Trabajador")
+	trab := parent.CreateElement("Trabajador")
 	trab.CreateAttr("TipoTrabajador", n.Trabajador.TipoTrabajador)
 	trab.CreateAttr("SubTipoTrabajador", n.Trabajador.SubTipoTrabajador)
 	trab.CreateAttr("AltoRiesgoPension", boolStr(n.Trabajador.AltoRiesgoPension))
@@ -158,74 +269,266 @@ func Build(n Nomina, cune, softwareSC, codigoQR string) (*etree.Document, error)
 	trab.CreateAttr("Sueldo", domain.FormatCents(n.Trabajador.SueldoCents))
 	trab.CreateAttr("CodigoTrabajador", n.Trabajador.CodigoTrabajador)
 
-	// Pago
-	pago := root.CreateElement("Pago")
+	pago := parent.CreateElement("Pago")
 	pago.CreateAttr("Forma", n.Pago.Forma)
 	pago.CreateAttr("Metodo", n.Pago.Metodo)
-	pago.CreateAttr("Banco", n.Pago.Banco)
-	pago.CreateAttr("TipoCuenta", n.Pago.TipoCuenta)
-	pago.CreateAttr("NumeroCuenta", n.Pago.NumeroCuenta)
+	optionalAttr(pago, "Banco", n.Pago.Banco)
+	optionalAttr(pago, "TipoCuenta", n.Pago.TipoCuenta)
+	optionalAttr(pago, "NumeroCuenta", n.Pago.NumeroCuenta)
 
-	// FechasPagos
-	if len(n.FechasPago) == 0 {
-		return nil, fmt.Errorf("payroll: FechasPago must not be empty")
-	}
-	fechas := root.CreateElement("FechasPagos")
+	fechas := parent.CreateElement("FechasPagos")
 	for _, f := range n.FechasPago {
 		fechas.CreateElement("FechaPago").SetText(f)
 	}
 
-	// Devengados
-	dev := root.CreateElement("Devengados")
+	writeDevengados(parent.CreateElement("Devengados"), n.Devengados)
+	writeDeducciones(parent.CreateElement("Deducciones"), n.Deducciones)
+
+	parent.CreateElement("Redondeo").SetText(domain.FormatCents(n.RedondeoCents))
+	parent.CreateElement("DevengadosTotal").SetText(domain.FormatCents(n.DevengadosTotalCents))
+	parent.CreateElement("DeduccionesTotal").SetText(domain.FormatCents(n.DeduccionesTotalCents))
+	parent.CreateElement("ComprobanteTotal").SetText(domain.FormatCents(n.ComprobanteTotalCents))
+	return nil
+}
+
+func writeDevengados(dev *etree.Element, d Devengados) {
 	basico := dev.CreateElement("Basico")
-	basico.CreateAttr("DiasTrabajados", strconv.Itoa(n.Devengados.Basico.DiasTrabajados))
-	basico.CreateAttr("SueldoTrabajado", domain.FormatCents(n.Devengados.Basico.SueldoTrabajadoCents))
+	basico.CreateAttr("DiasTrabajados", strconv.Itoa(d.Basico.DiasTrabajados))
+	basico.CreateAttr("SueldoTrabajado", domain.FormatCents(d.Basico.SueldoTrabajadoCents))
 
-	if t := n.Devengados.Transporte; t != nil {
+	if t := d.Transporte; t != nil {
 		tr := dev.CreateElement("Transporte")
-		tr.CreateAttr("AuxilioTransporte", domain.FormatCents(t.AuxilioTransporteCents))
-		// ViaticoManuAlojS/NS are only emitted when > 0 (NIE072/073 rejects zeros).
-		if t.ViaticoManuAlojSCents > 0 {
-			tr.CreateAttr("ViaticoManuAlojS", domain.FormatCents(t.ViaticoManuAlojSCents))
+		// Every attribute is optional and a zero is rejected (NIE071-NIE073).
+		amountAttr(tr, "AuxilioTransporte", t.AuxilioTransporteCents)
+		amountAttr(tr, "ViaticoManuAlojS", t.ViaticoManuAlojSCents)
+		amountAttr(tr, "ViaticoManuAlojNS", t.ViaticoManuAlojNSCents)
+	}
+	for _, h := range []struct {
+		group, item string
+		hours       []Hora
+	}{
+		{"HEDs", "HED", d.HEDs}, {"HENs", "HEN", d.HENs}, {"HRNs", "HRN", d.HRNs}, {"HEDDFs", "HEDDF", d.HEDDFs},
+		{"HRDDFs", "HRDDF", d.HRDDFs}, {"HENDFs", "HENDF", d.HENDFs}, {"HRNDFs", "HRNDF", d.HRNDFs},
+	} {
+		if len(h.hours) == 0 {
+			continue
 		}
-		if t.ViaticoManuAlojNSCents > 0 {
-			tr.CreateAttr("ViaticoManuAlojNS", domain.FormatCents(t.ViaticoManuAlojNSCents))
+		group := dev.CreateElement(h.group)
+		for _, x := range h.hours {
+			el := group.CreateElement(h.item)
+			optionalAttr(el, "HoraInicio", x.HoraInicio)
+			optionalAttr(el, "HoraFin", x.HoraFin)
+			el.CreateAttr("Cantidad", x.Cantidad.String())
+			el.CreateAttr("Porcentaje", pct(x.Porcentaje))
+			el.CreateAttr("Pago", domain.FormatCents(x.PagoCents))
 		}
 	}
+	if v := d.Vacaciones; v != nil && (len(v.Comunes) > 0 || len(v.Compensadas) > 0) {
+		vac := dev.CreateElement("Vacaciones")
+		for _, a := range v.Comunes {
+			absence(vac.CreateElement("VacacionesComunes"), a, true)
+		}
+		for _, a := range v.Compensadas {
+			a.FechaInicio, a.FechaFin = "", ""
+			absence(vac.CreateElement("VacacionesCompensadas"), a, true)
+		}
+	}
+	if p := d.Primas; p != nil {
+		el := dev.CreateElement("Primas")
+		el.CreateAttr("Cantidad", strconv.Itoa(p.Cantidad))
+		el.CreateAttr("Pago", domain.FormatCents(p.PagoCents))
+		amountAttr(el, "PagoNS", p.PagoNSCents)
+	}
+	if c := d.Cesantias; c != nil {
+		el := dev.CreateElement("Cesantias")
+		el.CreateAttr("Pago", domain.FormatCents(c.PagoCents))
+		el.CreateAttr("Porcentaje", pct(c.Porcentaje))
+		el.CreateAttr("PagoIntereses", domain.FormatCents(c.PagoInteresesCents))
+	}
+	if len(d.Incapacidades) > 0 {
+		group := dev.CreateElement("Incapacidades")
+		for _, x := range d.Incapacidades {
+			el := group.CreateElement("Incapacidad")
+			optionalAttr(el, "FechaInicio", x.FechaInicio)
+			optionalAttr(el, "FechaFin", x.FechaFin)
+			el.CreateAttr("Cantidad", strconv.Itoa(x.Cantidad))
+			el.CreateAttr("Tipo", x.Tipo)
+			el.CreateAttr("Pago", domain.FormatCents(x.PagoCents))
+		}
+	}
+	if l := d.Licencias; l != nil && (len(l.MP) > 0 || len(l.R) > 0 || len(l.NR) > 0) {
+		group := dev.CreateElement("Licencias")
+		for _, a := range l.MP {
+			absence(group.CreateElement("LicenciaMP"), a, true)
+		}
+		for _, a := range l.R {
+			absence(group.CreateElement("LicenciaR"), a, true)
+		}
+		for _, a := range l.NR {
+			absence(group.CreateElement("LicenciaNR"), a, false)
+		}
+	}
+	pairs(dev, "Bonificaciones", "Bonificacion", "BonificacionS", "BonificacionNS", d.Bonificaciones)
+	pairs(dev, "Auxilios", "Auxilio", "AuxilioS", "AuxilioNS", d.Auxilios)
+	if len(d.HuelgasLegales) > 0 {
+		group := dev.CreateElement("HuelgasLegales")
+		for _, h := range d.HuelgasLegales {
+			el := group.CreateElement("HuelgaLegal")
+			optionalAttr(el, "FechaInicio", h.FechaInicio)
+			optionalAttr(el, "FechaFin", h.FechaFin)
+			el.CreateAttr("Cantidad", strconv.Itoa(h.Cantidad))
+		}
+	}
+	if len(d.OtrosConceptos) > 0 {
+		group := dev.CreateElement("OtrosConceptos")
+		for _, o := range d.OtrosConceptos {
+			el := group.CreateElement("OtroConcepto")
+			el.CreateAttr("DescripcionConcepto", o.Descripcion)
+			amountAttr(el, "ConceptoS", o.SCents)
+			amountAttr(el, "ConceptoNS", o.NSCents)
+		}
+	}
+	if len(d.Compensaciones) > 0 {
+		group := dev.CreateElement("Compensaciones")
+		for _, c := range d.Compensaciones {
+			el := group.CreateElement("Compensacion")
+			el.CreateAttr("CompensacionO", domain.FormatCents(c.OCents))
+			el.CreateAttr("CompensacionE", domain.FormatCents(c.ECents))
+		}
+	}
+	if len(d.BonoEPCTVs) > 0 {
+		group := dev.CreateElement("BonoEPCTVs")
+		for _, b := range d.BonoEPCTVs {
+			el := group.CreateElement("BonoEPCTV")
+			amountAttr(el, "PagoS", b.PagoSCents)
+			amountAttr(el, "PagoNS", b.PagoNSCents)
+			amountAttr(el, "PagoAlimentacionS", b.PagoAlimentacionSCents)
+			amountAttr(el, "PagoAlimentacionNS", b.PagoAlimentacionNSCents)
+		}
+	}
+	amounts(dev, "Comisiones", "Comision", d.ComisionesCents)
+	amounts(dev, "PagosTerceros", "PagoTercero", d.PagosTercerosCents)
+	amounts(dev, "Anticipos", "Anticipo", d.AnticiposCents)
+	amount(dev, "Dotacion", d.DotacionCents)
+	amount(dev, "ApoyoSost", d.ApoyoSostCents)
+	amount(dev, "Teletrabajo", d.TeletrabajoCents)
+	amount(dev, "BonifRetiro", d.BonifRetiroCents)
+	amount(dev, "Indemnizacion", d.IndemnizacionCents)
+	amount(dev, "Reintegro", d.ReintegroCents)
+}
 
-	// Deducciones
-	ded := root.CreateElement("Deducciones")
-	if s := n.Deducciones.Salud; s != nil {
-		sal := ded.CreateElement("Salud")
-		sal.CreateAttr("Porcentaje", pct(s.Porcentaje))
-		sal.CreateAttr("Deduccion", domain.FormatCents(s.DeduccionCents))
+func writeDeducciones(ded *etree.Element, d Deducciones) {
+	for _, x := range []struct {
+		name string
+		v    *DeduccionPct
+	}{{"Salud", d.Salud}, {"FondoPension", d.FondoPension}} {
+		v := x.v
+		if v == nil {
+			v = &DeduccionPct{}
+		}
+		el := ded.CreateElement(x.name)
+		el.CreateAttr("Porcentaje", pct(v.Porcentaje))
+		el.CreateAttr("Deduccion", domain.FormatCents(v.DeduccionCents))
 	}
-	if fp := n.Deducciones.FondoPension; fp != nil {
-		pension := ded.CreateElement("FondoPension")
-		pension.CreateAttr("Porcentaje", pct(fp.Porcentaje))
-		pension.CreateAttr("Deduccion", domain.FormatCents(fp.DeduccionCents))
+	if fsp := d.FondoSP; fsp != nil {
+		el := ded.CreateElement("FondoSP")
+		el.CreateAttr("Porcentaje", pct(fsp.Porcentaje))
+		el.CreateAttr("DeduccionSP", domain.FormatCents(fsp.DeduccionSPCents))
+		el.CreateAttr("PorcentajeSub", pct(fsp.PorcentajeSub))
+		el.CreateAttr("DeduccionSub", domain.FormatCents(fsp.DeduccionSubCents))
 	}
-	if fsp := n.Deducciones.FondoSP; fsp != nil {
-		fondoSP := ded.CreateElement("FondoSP")
-		fondoSP.CreateAttr("Porcentaje", pct(fsp.Porcentaje))
-		fondoSP.CreateAttr("DeduccionSP", domain.FormatCents(fsp.DeduccionSPCents))
-		fondoSP.CreateAttr("PorcentajeSub", pct(fsp.PorcentajeSub))
-		fondoSP.CreateAttr("DeduccionSub", domain.FormatCents(fsp.DeduccionSubCents))
+	if len(d.Sindicatos) > 0 {
+		group := ded.CreateElement("Sindicatos")
+		for _, s := range d.Sindicatos {
+			el := group.CreateElement("Sindicato")
+			el.CreateAttr("Porcentaje", pct(s.Porcentaje))
+			el.CreateAttr("Deduccion", domain.FormatCents(s.DeduccionCents))
+		}
 	}
-	if n.Deducciones.RetencionFuenteCents != 0 {
-		ded.CreateElement("RetencionFuente").SetText(domain.FormatCents(n.Deducciones.RetencionFuenteCents))
+	if len(d.Sanciones) > 0 {
+		group := ded.CreateElement("Sanciones")
+		for _, s := range d.Sanciones {
+			el := group.CreateElement("Sancion")
+			el.CreateAttr("SancionPublic", domain.FormatCents(s.PublicCents))
+			el.CreateAttr("SancionPriv", domain.FormatCents(s.PrivCents))
+		}
 	}
+	if len(d.Libranzas) > 0 {
+		group := ded.CreateElement("Libranzas")
+		for _, l := range d.Libranzas {
+			el := group.CreateElement("Libranza")
+			el.CreateAttr("Descripcion", l.Descripcion)
+			el.CreateAttr("Deduccion", domain.FormatCents(l.DeduccionCents))
+		}
+	}
+	amounts(ded, "PagosTerceros", "PagoTercero", d.PagosTercerosCents)
+	amounts(ded, "Anticipos", "Anticipo", d.AnticiposCents)
+	amounts(ded, "OtrasDeducciones", "OtraDeduccion", d.OtrasDeduccionesCents)
+	amount(ded, "PensionVoluntaria", d.PensionVoluntariaCents)
+	amount(ded, "RetencionFuente", d.RetencionFuenteCents)
+	amount(ded, "AFC", d.AFCCents)
+	amount(ded, "Cooperativa", d.CooperativaCents)
+	amount(ded, "EmbargoFiscal", d.EmbargoFiscalCents)
+	amount(ded, "PlanComplementarios", d.PlanComplementariosCents)
+	amount(ded, "Educacion", d.EducacionCents)
+	amount(ded, "Reintegro", d.ReintegroCents)
+	amount(ded, "Deuda", d.DeudaCents)
+}
 
-	// Totales
-	root.CreateElement("Redondeo").SetText(domain.FormatCents(n.RedondeoCents))
-	root.CreateElement("DevengadosTotal").SetText(domain.FormatCents(n.DevengadosTotalCents))
-	root.CreateElement("DeduccionesTotal").SetText(domain.FormatCents(n.DeduccionesTotalCents))
-	root.CreateElement("ComprobanteTotal").SetText(domain.FormatCents(n.ComprobanteTotalCents))
+// absence writes a span of days: its optional dates, its days and, when paid, its pay.
+func absence(el *etree.Element, a Ausencia, paid bool) {
+	optionalAttr(el, "FechaInicio", a.FechaInicio)
+	optionalAttr(el, "FechaFin", a.FechaFin)
+	el.CreateAttr("Cantidad", strconv.Itoa(a.Cantidad))
+	if paid {
+		el.CreateAttr("Pago", domain.FormatCents(a.PagoCents))
+	}
+}
 
-	return doc, nil
+func pairs(parent *etree.Element, group, item, s, ns string, list []ParSalarial) {
+	if len(list) == 0 {
+		return
+	}
+	g := parent.CreateElement(group)
+	for _, p := range list {
+		el := g.CreateElement(item)
+		amountAttr(el, s, p.SCents)
+		amountAttr(el, ns, p.NSCents)
+	}
+}
+
+func amounts(parent *etree.Element, group, item string, list []int64) {
+	if len(list) == 0 {
+		return
+	}
+	g := parent.CreateElement(group)
+	for _, c := range list {
+		g.CreateElement(item).SetText(domain.FormatCents(c))
+	}
+}
+
+// amount writes an optional element with an amount, only when it is not zero.
+func amount(parent *etree.Element, name string, cents int64) {
+	if cents != 0 {
+		parent.CreateElement(name).SetText(domain.FormatCents(cents))
+	}
+}
+
+// amountAttr writes an optional attribute with an amount, only when it is not zero.
+func amountAttr(el *etree.Element, name string, cents int64) {
+	if cents != 0 {
+		el.CreateAttr(name, domain.FormatCents(cents))
+	}
+}
+
+func optionalAttr(el *etree.Element, name, value string) {
+	if value != "" {
+		el.CreateAttr(name, value)
+	}
 }
 
 func pct(v decimal.Decimal) string { return domain.FormatFixed(v, 2) }
+
 func boolStr(b bool) string {
 	if b {
 		return "true"

@@ -105,3 +105,13 @@ func sha384Hex(s string) string {
 	sum := sha512.Sum384([]byte(s))
 	return fmt.Sprintf("%x", sum)
 }
+
+// TestCuneDelete confirms the deleting note's CUNE hashes zero amounts and "0" for the employee
+// (section 8.1.1.4 of the annex), with TipoXML "103".
+func TestCuneDelete(t *testing.T) {
+	got := CuneDelete("NA2", "2026-12-05", "10:00:00-05:00", "800199436", "693", "2")
+	want := Cune("NA2", "2026-12-05", "10:00:00-05:00", 0, 0, 0, "800199436", "0", "103", "693", "2")
+	if got != want || len(got) != 96 {
+		t.Fatalf("CuneDelete = %s, want %s", got, want)
+	}
+}
