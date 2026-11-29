@@ -26,3 +26,10 @@ func Cune(numNE, fecNE, horNE string, valDevCents, valDedCents, valTolNECents in
 	sum := sha512.Sum384([]byte(input))
 	return fmt.Sprintf("%x", sum)
 }
+
+// CuneDelete computes the CUNE of a Nota de Ajuste that deletes a document (TipoNota "2"): the
+// annex fixes its amounts at 0.00 and the employee's document at "0" (section 8.1.1.4), since
+// the note carries neither.
+func CuneDelete(numNE, fecNE, horNE, nitNE, softwarePIN, tipAmb string) string {
+	return Cune(numNE, fecNE, horNE, 0, 0, 0, nitNE, "0", TipoAjuste, softwarePIN, tipAmb)
+}

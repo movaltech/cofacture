@@ -5,6 +5,61 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.12.0] — 2026-11-29
+
+### Added
+
+- `payroll`: every earning and deduction of the electronic payroll's XSD 1.0.6. `Devengados`
+  gains the overtime and surcharges by kind (`HEDs` … `HRNDFs`, each `Hora` with its optional
+  times, hours, the table 5.5.5 percent and the pay), `Vacaciones` (enjoyed and paid in money),
+  `Primas`, `Cesantias`, `Incapacidades` (with their table 5.5.6 type), `Licencias` (maternity or
+  paternity, paid and unpaid), `Bonificaciones`, `Auxilios`, `HuelgasLegales`, `OtrosConceptos`,
+  `Compensaciones`, `BonoEPCTVs`, commissions, third-party payments, advances, and the single
+  amounts (`Dotacion`, `ApoyoSost`, `Teletrabajo`, `BonifRetiro`, `Indemnizacion`, `Reintegro`).
+  `Deducciones` gains `Sindicatos`, `Sanciones`, `Libranzas`, third-party payments, advances,
+  other deductions and the single amounts (`PensionVoluntaria`, `AFC`, `Cooperativa`,
+  `EmbargoFiscal`, `PlanComplementarios`, `Educacion`, `Reintegro`, `Deuda`). They are written in
+  the XSD's order, and an optional amount only when it is not zero.
+- `payroll.BuildReplace` and `payroll.BuildDelete`: the Nota de Ajuste
+  (`NominaIndividualDeAjuste`, TipoXML `"103"`) that replaces (TipoNota `"1"`, the whole new
+  document under `Reemplazar`) or deletes (TipoNota `"2"`, `Eliminar` with the provider and the
+  employer only) the document of a `Predecesor` (its number, CUNE and generation date), with
+  `VersionAjuste` as `InformacionGeneral/@Version` (rule NIAE022).
+- `payroll.CuneDelete`: the CUNE of a deleting note, with zero amounts and `"0"` for the
+  employee as section 8.1.1.4 of the annex fixes.
+- `payroll.QRText`: the text of the QR printed on a payroll document's graphic representation
+  (section 13.1), with `TipoNota` on a Nota de Ajuste.
+- Constants `TipoNomina`, `TipoAjuste`, `NotaReemplazar`, `NotaEliminar`, and `Nomina.Novedad`
+  for a contractual news within the period (section 11).
+
+A NominaIndividual with every element, a replacing note and a deleting note, signed, were
+validated against DIAN's XSD 1.0.6 (NominaIndividualElectronicaXSD and
+NominaIndividualDeAjusteElectronicaXSD). They are not yet submitted to DIAN.
+
+### Changed
+
+- `payroll.Build` builds only a NominaIndividual (`"102"`, set when `TipoXML` is empty) and
+  returns `ErrAdjustmentType` for any other type. `Salud` and `FondoPension` are always written,
+  with zeros when nil (the XSD requires them), and `Pago`'s `Banco`, `TipoCuenta` and
+  `NumeroCuenta` only when set.
+
+### Fixed
+
+- The Nota de Ajuste. `Build` wrote it as a NominaIndividual with `Novedad="true"` and types
+  `"103"` (replace) and `"104"` (delete), but the annex has no type `"104"`: a Nota de Ajuste is
+  a `NominaIndividualDeAjuste` of type `"103"` whose `TipoNota` says replace or delete, and
+  `Novedad` is a contractual news, not an adjustment. Such a document never passed DIAN's
+  schema; `BuildReplace` and `BuildDelete` build it now.
+- The comments of `Nomina.PeriodoNomina` (table 5.5.1: 4 is fortnightly, 5 monthly) and
+  `Trabajador.TipoContrato` (table 5.5.2: 3 is work or task, 4 apprenticeship, 5 internship).
+
+### Documentation
+
+- README: the electronic payroll; `signer.Verify` with exclusive C14N; a new section on how we
+  suggest drawing the graphic representation (HTML templates printed with headless Chromium,
+  the QR text of each annex); and the catalog section now describes `dian-catalogs` v2 (the
+  annexes' tables, geography, yearly values) with its Go package and pinned JSON.
+
 ## [2.11.1] — 2026-11-29
 
 ### Fixed
