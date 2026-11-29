@@ -5,6 +5,7 @@ package signer
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/beevik/etree"
 	"github.com/movaltech/cofacture/v2/domain"
 	ubl "github.com/movaltech/cofacture/v2/xml"
+	dsig "github.com/russellhaering/goxmldsig"
 )
 
 // signGolden signs the builder's invoice golden file, as a supplier would before sending it.
@@ -123,5 +125,34 @@ func TestSignCData(t *testing.T) {
 	}
 	if _, err := Verify(out); err != nil {
 		t.Fatalf("a signed document with CDATA does not verify: %v", err)
+	}
+}
+
+// TestVerifyExclusiveC14N verifies a signature made with exclusive C14N, as some technology
+// providers sign, with ds declared on the root rather than on the signature.
+func TestVerifyExclusiveC14N(t *testing.T) {
+	cert, key := generateTestCert(t)
+	doc := etree.NewDocument()
+	if err := doc.ReadFromString(`<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2" xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><cbc:ID>FE1</cbc:ID><cbc:PayableAmount>100.00</cbc:PayableAmount></Invoice>`); err != nil {
+		t.Fatal(err)
+	}
+	ctx := dsig.NewDefaultSigningContext(dsig.TLSCertKeyStore(tls.Certificate{Certificate: [][]byte{cert.Raw}, PrivateKey: key}))
+	ctx.Canonicalizer = dsig.MakeC14N10ExclusiveCanonicalizerWithPrefixList("")
+	ctx.Prefix = "ds"
+	signed, err := ctx.SignEnveloped(doc.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := etree.NewDocument()
+	out.SetRoot(signed)
+	raw, err := out.WriteToBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Verify(raw); err != nil {
+		t.Fatalf("exclusive C14N: %v", err)
+	}
+	if _, err := Verify(bytes.Replace(raw, []byte("100.00"), []byte("900.00"), 1)); !errors.Is(err, ErrInvalidSignature) {
+		t.Errorf("a changed amount verifies: %v", err)
 	}
 }

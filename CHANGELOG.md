@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.11.1] — 2026-11-29
+
+### Fixed
+
+- `signer.Verify` accepts the signatures technology providers make with exclusive C14N
+  (`xml-exc-c14n#`, with or without comments, with its `InclusiveNamespaces` prefix list), in
+  `ds:SignedInfo` and in each reference's transforms, and inclusive C14N with comments. Before
+  it only took inclusive C14N 1.0, the one `Sign` uses, and refused real invoices signed the
+  other way. Found with a real AttachedDocument a company received.
+
 ## [2.11.0] — 2026-11-29
 
 ### Added
