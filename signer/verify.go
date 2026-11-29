@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/beevik/etree"
+	dsig "github.com/russellhaering/goxmldsig"
 
 	ubl "github.com/movaltech/cofacture/v2/xml"
 )
@@ -43,8 +44,8 @@ type Verification struct {
 // matches what it points to, that one of them is the whole document (URI="", enveloped), and
 // that xades:SigningCertificate names that same certificate.
 //
-// It is the inverse of Sign and follows the same algorithms: inclusive C14N 1.0 and RSA with
-// SHA-1, SHA-256, SHA-384 or SHA-512, which covers what technology providers use. It checks
+// It is the inverse of Sign and accepts what technology providers use: inclusive or exclusive
+// C14N (with or without comments) and RSA with SHA-1, SHA-256, SHA-384 or SHA-512. It checks
 // only the cryptography: whether the document is accepted by DIAN, or who it was issued to, is
 // the caller's to confirm.
 func Verify(signed []byte) (*Verification, error) {
@@ -64,8 +65,9 @@ func Verify(signed []byte) (*Verification, error) {
 	if signedInfo == nil {
 		return nil, fmt.Errorf("%w: ds:Signature has no ds:SignedInfo", ErrInvalidSignature)
 	}
-	if alg := attrOf(childNS(signedInfo, ubl.NSDs, "CanonicalizationMethod"), "Algorithm"); alg != string(canonicalizer.Algorithm()) {
-		return nil, fmt.Errorf("%w: canonicalization %q is not inclusive C14N 1.0", ErrInvalidSignature, alg)
+	signedInfoC14N, err := canonicalizerOf(childNS(signedInfo, ubl.NSDs, "CanonicalizationMethod"))
+	if err != nil {
+		return nil, err
 	}
 
 	cert, err := keyInfoCertificate(sig)
@@ -80,7 +82,7 @@ func Verify(signed []byte) (*Verification, error) {
 	if err != nil {
 		return nil, err
 	}
-	canonSignedInfo, err := canonicalizer.Canonicalize(signedInfo)
+	canonSignedInfo, err := signedInfoC14N.Canonicalize(signedInfo)
 	if err != nil {
 		return nil, fmt.Errorf("signer: canonicalize SignedInfo: %w", err)
 	}
@@ -150,12 +152,18 @@ func keyInfoCertificate(sig *etree.Element) (*x509.Certificate, error) {
 	return cert, nil
 }
 
-// checkDigest applies the reference's transforms (only the enveloped signature, already done
-// by the caller, and inclusive C14N are allowed) and compares the digest.
+// checkDigest applies the reference's transforms (the enveloped signature, already done by the
+// caller, and a canonicalization; inclusive C14N 1.0 when none is named) and compares the
+// digest.
 func checkDigest(ref, target *etree.Element) error {
+	c14n := dsig.Canonicalizer(canonicalizer)
 	for _, tr := range childrenNS(childNS(ref, ubl.NSDs, "Transforms"), ubl.NSDs, "Transform") {
-		if alg := tr.SelectAttrValue("Algorithm", ""); alg != envelopedSignatureAlgo && alg != string(canonicalizer.Algorithm()) {
-			return fmt.Errorf("%w: transform %q is not supported", ErrInvalidSignature, alg)
+		if tr.SelectAttrValue("Algorithm", "") == envelopedSignatureAlgo {
+			continue
+		}
+		var err error
+		if c14n, err = canonicalizerOf(tr); err != nil {
+			return err
 		}
 	}
 	hash, err := digestHash(attrOf(childNS(ref, ubl.NSDs, "DigestMethod"), "Algorithm"))
@@ -166,7 +174,7 @@ func checkDigest(ref, target *etree.Element) error {
 	if err != nil {
 		return fmt.Errorf("%w: ds:DigestValue: %v", ErrInvalidSignature, err)
 	}
-	canon, err := canonicalizer.Canonicalize(target)
+	canon, err := c14n.Canonicalize(target)
 	if err != nil {
 		return fmt.Errorf("signer: canonicalize %s: %w", target.Tag, err)
 	}
@@ -213,6 +221,59 @@ func withoutSignature(signed []byte) (*etree.Element, error) {
 	sig := findNS(root, ubl.NSDs, "Signature")
 	sig.Parent().RemoveChild(sig)
 	return root, nil
+}
+
+// Canonicalization algorithms a received signature may use: DIAN's technology providers sign with
+// inclusive C14N 1.0, as Sign does, or with exclusive C14N, with or without comments.
+const (
+	c14nInclusiveComments = "http://www.w3.org/TR/2001/REC-xml-c14n-20010315#WithComments"
+	c14nExclusive         = "http://www.w3.org/2001/10/xml-exc-c14n#"
+	c14nExclusiveComments = "http://www.w3.org/2001/10/xml-exc-c14n#WithComments"
+)
+
+// canonicalizerOf is the canonicalization a ds:CanonicalizationMethod or ds:Transform names, with
+// the ec:InclusiveNamespaces prefix list of an exclusive one.
+func canonicalizerOf(el *etree.Element) (dsig.Canonicalizer, error) {
+	alg := attrOf(el, "Algorithm")
+	prefixes := attrOf(childNS(el, c14nExclusive, "InclusiveNamespaces"), "PrefixList")
+	switch alg {
+	case string(canonicalizer.Algorithm()):
+		return canonicalizer, nil
+	case c14nInclusiveComments:
+		return dsig.MakeC14N10WithCommentsCanonicalizer(), nil
+	case c14nExclusive:
+		return inScope{dsig.MakeC14N10ExclusiveCanonicalizerWithPrefixList(prefixes)}, nil
+	case c14nExclusiveComments:
+		return inScope{dsig.MakeC14N10ExclusiveWithCommentsCanonicalizerWithPrefixList(prefixes)}, nil
+	}
+	return nil, fmt.Errorf("%w: canonicalization %q is not supported", ErrInvalidSignature, alg)
+}
+
+// inScope canonicalizes a copy of the element that declares every namespace in scope from its
+// ancestors: goxmldsig's exclusive canonicalizer only reads the element's own declarations, while
+// exclusive C14N renders those of its ancestors that it visibly uses. Declaring the others changes
+// nothing, since exclusive C14N leaves out the unused ones.
+type inScope struct{ dsig.Canonicalizer }
+
+func (c inScope) Canonicalize(el *etree.Element) ([]byte, error) {
+	cp := el.Copy()
+	declared := map[string]bool{}
+	for _, a := range cp.Attr {
+		if a.Space == "xmlns" || (a.Space == "" && a.Key == "xmlns") {
+			declared[a.Space+":"+a.Key] = true
+		}
+	}
+	for p := el.Parent(); p != nil; p = p.Parent() {
+		for _, a := range p.Attr {
+			isNS := a.Space == "xmlns" || (a.Space == "" && a.Key == "xmlns")
+			if !isNS || declared[a.Space+":"+a.Key] {
+				continue
+			}
+			declared[a.Space+":"+a.Key] = true
+			cp.Attr = append(cp.Attr, a)
+		}
+	}
+	return c.Canonicalizer.Canonicalize(cp)
 }
 
 func signatureHash(alg string) (crypto.Hash, error) {
