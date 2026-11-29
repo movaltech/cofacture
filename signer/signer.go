@@ -131,10 +131,56 @@ func buildSignedInfo(id, docDigest, keyInfoDigest, signedPropsDigest string) *et
 // digestValue canonicalizes el (already positioned in the tree) and returns its SHA-256 in
 // base64, ready for a ds:DigestValue.
 func digestValue(el *etree.Element) (string, error) {
-	canon, err := canonicalizer.Canonicalize(el)
+	canon, err := canonicalizer.Canonicalize(withoutCData(el))
 	if err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256(canon)
 	return base64.StdEncoding.EncodeToString(sum[:]), nil
+}
+
+// withoutCData returns el, or a copy of it with every CDATA section turned into plain text when
+// it has any. C14N replaces a CDATA section with its character content (section 1.1 of the
+// W3C recommendation), and so does every verifier that reads the signed XML back, but the
+// canonicalizer writes it as CDATA when given the tree being built: the AttachedDocument, which
+// carries the signed document and DIAN's response in CDATA, would get a digest nobody else
+// computes. The copy is only taken for the document's root (the URI="" reference), which has no
+// parent whose namespaces it should inherit; the CDATA stays in the XML written out.
+func withoutCData(el *etree.Element) *etree.Element {
+	if !hasCData(el) {
+		return el
+	}
+	cp := el.Copy()
+	var walk func(e *etree.Element)
+	walk = func(e *etree.Element) {
+		for i, tok := range e.Child {
+			switch t := tok.(type) {
+			case *etree.CharData:
+				if t.IsCData() {
+					e.RemoveChildAt(i)
+					e.InsertChildAt(i, etree.NewText(t.Data))
+				}
+			case *etree.Element:
+				walk(t)
+			}
+		}
+	}
+	walk(cp)
+	return cp
+}
+
+func hasCData(el *etree.Element) bool {
+	for _, tok := range el.Child {
+		switch t := tok.(type) {
+		case *etree.CharData:
+			if t.IsCData() {
+				return true
+			}
+		case *etree.Element:
+			if hasCData(t) {
+				return true
+			}
+		}
+	}
+	return false
 }

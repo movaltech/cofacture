@@ -19,6 +19,7 @@ A Go library for Colombian DIAN electronic invoicing: UBL 2.1 document generatio
 - **XAdES-EPES signing** — inclusive C14N 1.0 canonicalization, RSA-SHA256, DIAN's fixed signature policy, built from PEM or PKCS#12 (`.p12`/`.pfx`) certificates.
 - **Hash formulas verified against DIAN's own published worked examples** (Technical Annex 1.9), not just internal regression tests — CUFE, CUDE, CUDS, and CUNE each have a dedicated test reproducing DIAN's official example.
 - **SOAP 1.2 + WS-Security client** implementing 16 operations of the `WcfDianCustomerServices` contract: `SendBillSync`, `SendBillAsync`, `SendBillAttachmentAsync`, `SendTestSetAsync`, `GetStatus`, `GetStatusZip`, `GetNumberingRange`, `SendNominaSync`, `SendNominaSyncTestSet`, `SendEventUpdateStatus`, `GetStatusEvent`, `GetAcquirer`, `GetXmlByDocumentKey`, `GetReferenceNotes`, `GetDocumentInfo`, `GetExchangeEmails`.
+- **Reading received documents** — the `reader` package reads what a supplier sends (the AttachedDocument, the bare signed Invoice/CreditNote/DebitNote, or the ZIP with its PDF) into plain Go values, and `signer.Verify` checks its XAdES signature.
 - **Response interpretation** — DIAN's validation messages are parsed into a structured `Result` (rejections vs. informational notices), ready to branch on.
 
 ---
@@ -177,7 +178,8 @@ A Documento Equivalente Electrónico (e.g. a POS ticket) is `builder.BuildInvoic
 | Support Document | `05` | Built, signed, and submitted to DIAN's certification environment during testing |
 | Adjustment Note to the Support Document | `95` | Built, signed, and submitted to DIAN's certification environment during testing |
 | Attached Document (container for Invoice/Credit Note/Debit Note) | — | Built and independently signature-verified; delivered to the acquirer, not submitted to DIAN by design |
-| RADIAN events — Acuse de Recibo, Reclamo, Recibo del Bien, Aceptación Expresa, Aceptación Tácita | `030`–`034` | Built per the technical annex's field tables; not yet submitted |
+| RADIAN events — Acuse de Recibo, Reclamo, Recibo del Bien, Aceptación Expresa, Aceptación Tácita | `030`–`034` | Built per the technical annex's field tables, signed and verified back end to end (CUDE, signature, ZIP); not yet submitted |
+| Received Invoice, Credit Note and Debit Note (and their AttachedDocument) | `01`, `91`, `92` | Read by `reader`; signature checked by `signer.Verify` against cofacture's own output and real invoices signed with a Camerfirma certificate |
 | Individual Electronic Payroll & Adjustment | `102`/`103`/`104` | Built and independently signature-verified; not yet submitted |
 | Documento Equivalente Electrónico — POS ticket | `20` | Validated in habilitación with the POS extensions (software manufacturer, buyer benefits, cash register) |
 | Adjustment Notes to the Documento Equivalente (credit, debit) | `94`/`93` | Validated in habilitación (without line discounts or charges, whose order was fixed in 2.8.1) |
@@ -218,7 +220,8 @@ Always pin an exact version in the URL (`@v1.0.0`) rather than tracking a branch
 | [`payroll`](./payroll) | Builds `NominaIndividual` XML (a distinct, non-UBL schema) and computes the CUNE. |
 | [`securitycode`](./securitycode) | Computes `sts:SoftwareSecurityCode`. |
 | [`qr`](./qr) | Builds the search URL that goes in `sts:QRCode` and the text of the QR printed on the graphic representation (invoice, notes, support document and its adjustment note). The text never carries the software PIN. |
-| [`signer`](./signer) | XAdES-EPES signing (C14N 1.0, RSA-SHA256) plus certificate/key loading (PEM and PKCS#12). |
+| [`signer`](./signer) | XAdES-EPES signing (C14N 1.0, RSA-SHA256) plus certificate/key loading (PEM and PKCS#12), and `Verify`, which checks the signature of a received document (digests, signature value and the certificate `xades:SigningCertificate` names; not its chain of trust). |
+| [`reader`](./reader) | Reads a received document — AttachedDocument, bare Invoice/CreditNote/DebitNote, or a supplier's ZIP — into plain Go values with decimal amounts, plus DIAN's validation the container carries. No rules about what to do with it. |
 | [`zip`](./zip) | Packages signed XML into the ZIP format and file-naming convention DIAN's receiving service requires. |
 | [`soap`](./soap) | SOAP 1.2 + WS-Security client for `WcfDianCustomerServices` (habilitación and producción). A `soap:Fault` is a `*soap.Fault`; an HTTP failure without one (e.g. a 503) is a `*soap.HTTPError` with its status code, so the caller can apply DIAN's contingency rules. |
 | [`dian`](./dian) | Interprets DIAN's validation responses into a structured `Result` (rejections vs. notices, embedded `ApplicationResponse`, etc.). |

@@ -5,6 +5,37 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.11.0] — 2026-11-29
+
+### Added
+
+- Package `reader`: reads the documents a company receives from its suppliers. `reader.Read`
+  takes the AttachedDocument, the bare signed Invoice, CreditNote or DebitNote, or the ZIP a
+  supplier e-mails with one of them and its PDF (preferring the AttachedDocument when the ZIP
+  has more than one XML), and returns the document, its signed XML byte for byte, the
+  container and DIAN's validation the container carries (`Validation`: result code, date and
+  the CUFE it is about). `reader.Parse` reads a bare document, such as the one
+  `GetXMLByDocumentKey` returns. Elements are matched by namespace, whatever prefixes the
+  issuer chose; amounts are `decimal.Decimal` as written; an XML over `reader.MaxSize`
+  (20 MB), inside a ZIP or not, is refused. Input that is not a document wraps
+  `reader.ErrNotADocument`.
+- `signer.Verify`: checks the XAdES signature of a received document (or an event): the
+  signature value against the certificate in `ds:KeyInfo`, the digest of every reference, that
+  one covers the whole document, and that `xades:SigningCertificate` names that certificate.
+  RSA with SHA-1, SHA-256, SHA-384 or SHA-512 and inclusive C14N 1.0. It does not check the
+  certificate's chain of trust or revocation. Errors about the signature wrap
+  `signer.ErrInvalidSignature`.
+- A test that runs a RADIAN event through what `SendEventUpdateStatus` receives: CUDE, XML,
+  signature verified back and the `ar` ZIP. The events are still not submitted to DIAN.
+
+### Fixed
+
+- The signature of a document carrying CDATA, which is the AttachedDocument: the digest was
+  computed over the CDATA section as written, while C14N (and every verifier that reads the
+  XML back) replaces it with its text, so its signature did not verify outside cofacture.
+  The CDATA stays in the XML; only the digest changes. Invoices, notes and events carry no
+  CDATA and sign as before.
+
 ## [2.10.0] — 2026-11-25
 
 ### Added
