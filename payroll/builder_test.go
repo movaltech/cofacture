@@ -139,6 +139,26 @@ func TestBuild_EmptyNamesLeftOut(t *testing.T) {
 	}
 }
 
+// TestBuild_RetireDateOnlyWhenRetired confirms FechaRetiro is written only for an employee who
+// left: until 2.12.2 an active one carried "9999-12-31".
+func TestBuild_RetireDateOnlyWhenRetired(t *testing.T) {
+	n := validNomina()
+	doc, err := Build(n, "cune-placeholder", "sc-placeholder", "https://example.test/qr")
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if at := doc.FindElement("//Periodo").SelectAttr("FechaRetiro"); at != nil {
+		t.Errorf("FechaRetiro = %q for an active employee", at.Value)
+	}
+	n.FechaRetiro = "2024-01-20"
+	if doc, err = Build(n, "cune-placeholder", "sc-placeholder", "https://example.test/qr"); err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if got := doc.FindElement("//Periodo").SelectAttrValue("FechaRetiro", ""); got != "2024-01-20" {
+		t.Errorf("FechaRetiro = %q, want 2024-01-20", got)
+	}
+}
+
 // TestBuild_RejectsAdjustmentType confirms Build only builds a NominaIndividual: a Nota de
 // Ajuste ("103") is a NominaIndividualDeAjuste, built with BuildReplace or BuildDelete. Until
 // 2.12.0 Build wrote it as a NominaIndividual with Novedad="true" and a "104" type, neither of

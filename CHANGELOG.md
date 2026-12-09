@@ -5,6 +5,14 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.12.2] — 2026-12-08
+
+### Fixed
+
+- `payroll`: `Periodo/@FechaRetiro` is written only when the employee left (`Nomina.FechaRetiro`
+  set). An active employee carried `"9999-12-31"`, which DIAN accepted but its own documents
+  leave out.
+
 ## [2.12.1] — 2026-12-08
 
 ### Fixed
