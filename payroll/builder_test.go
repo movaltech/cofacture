@@ -101,6 +101,44 @@ func TestBuild_NormalPayroll_NovedadIsFalse(t *testing.T) {
 	}
 }
 
+// TestBuild_EmptyNamesLeftOut confirms the name attributes nobody filled are not written: DIAN
+// rejects one present but empty (NIE049, NIE206 to NIE213). A company carries RazonSocial
+// alone, a natural person their names alone, and an employee without other names no OtrosNombres.
+func TestBuild_EmptyNamesLeftOut(t *testing.T) {
+	n := validNomina()
+	n.Empleador = Empleador{PrimerApellido: "Montoya", SegundoApellido: "Vallejo", PrimerNombre: "Diego",
+		NIT: "6382356", DV: "7", Pais: "CO", Departamento: "76", Municipio: "76520", Direccion: "Calle 13"}
+
+	doc, err := Build(n, "cune-placeholder", "sc-placeholder", "https://example.test/qr")
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	for _, c := range []struct {
+		path    string
+		present []string
+		absent  []string
+	}{
+		{"//ProveedorXML", []string{"RazonSocial"}, []string{"PrimerApellido", "SegundoApellido", "PrimerNombre", "OtrosNombres"}},
+		{"//Empleador", []string{"PrimerApellido", "SegundoApellido", "PrimerNombre"}, []string{"RazonSocial", "OtrosNombres"}},
+		{"//Trabajador", []string{"PrimerApellido", "PrimerNombre"}, []string{"OtrosNombres"}},
+	} {
+		el := doc.FindElement(c.path)
+		if el == nil {
+			t.Fatalf("%s not found", c.path)
+		}
+		for _, a := range c.present {
+			if el.SelectAttr(a) == nil {
+				t.Errorf("%s: %s missing", c.path, a)
+			}
+		}
+		for _, a := range c.absent {
+			if at := el.SelectAttr(a); at != nil {
+				t.Errorf("%s: %s=%q written though empty", c.path, a, at.Value)
+			}
+		}
+	}
+}
+
 // TestBuild_RejectsAdjustmentType confirms Build only builds a NominaIndividual: a Nota de
 // Ajuste ("103") is a NominaIndividualDeAjuste, built with BuildReplace or BuildDelete. Until
 // 2.12.0 Build wrote it as a NominaIndividual with Novedad="true" and a "104" type, neither of

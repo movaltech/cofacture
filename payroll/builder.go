@@ -178,24 +178,33 @@ func place(parent *etree.Element, pais, departamento, municipio, idioma string) 
 
 func provider(parent *etree.Element, razon, ap1, ap2, nom1, nom2, nit, dv, softwareID, softwareSC string) {
 	el := parent.CreateElement("ProveedorXML")
-	el.CreateAttr("RazonSocial", razon)
-	el.CreateAttr("PrimerApellido", ap1)
-	el.CreateAttr("SegundoApellido", ap2)
-	el.CreateAttr("PrimerNombre", nom1)
-	el.CreateAttr("OtrosNombres", nom2)
+	optAttr(el, "RazonSocial", razon)
+	optAttr(el, "PrimerApellido", ap1)
+	optAttr(el, "SegundoApellido", ap2)
+	optAttr(el, "PrimerNombre", nom1)
+	optAttr(el, "OtrosNombres", nom2)
 	el.CreateAttr("NIT", nit)
 	el.CreateAttr("DV", dv)
 	el.CreateAttr("SoftwareID", softwareID)
 	el.CreateAttr("SoftwareSC", softwareSC)
 }
 
+// optAttr writes an optional attribute only when it has a value: DIAN rejects a name attribute
+// that is present but empty (rules NIE049, NIE206 to NIE213), as with a company's names, which
+// carries RazonSocial alone, or an employee without other names.
+func optAttr(el *etree.Element, name, value string) {
+	if value != "" {
+		el.CreateAttr(name, value)
+	}
+}
+
 func employer(parent *etree.Element, e Empleador) {
 	el := parent.CreateElement("Empleador")
-	el.CreateAttr("RazonSocial", e.RazonSocial)
-	el.CreateAttr("PrimerApellido", e.PrimerApellido)
-	el.CreateAttr("SegundoApellido", e.SegundoApellido)
-	el.CreateAttr("PrimerNombre", e.PrimerNombre)
-	el.CreateAttr("OtrosNombres", e.OtrosNombres)
+	optAttr(el, "RazonSocial", e.RazonSocial)
+	optAttr(el, "PrimerApellido", e.PrimerApellido)
+	optAttr(el, "SegundoApellido", e.SegundoApellido)
+	optAttr(el, "PrimerNombre", e.PrimerNombre)
+	optAttr(el, "OtrosNombres", e.OtrosNombres)
 	el.CreateAttr("NIT", e.NIT)
 	el.CreateAttr("DV", e.DV)
 	el.CreateAttr("Pais", e.Pais)
@@ -259,7 +268,7 @@ func writeBody(parent *etree.Element, n Nomina, version, cune, softwareSC, codig
 	trab.CreateAttr("PrimerApellido", n.Trabajador.PrimerApellido)
 	trab.CreateAttr("SegundoApellido", n.Trabajador.SegundoApellido)
 	trab.CreateAttr("PrimerNombre", n.Trabajador.PrimerNombre)
-	trab.CreateAttr("OtrosNombres", n.Trabajador.OtrosNombres)
+	optAttr(trab, "OtrosNombres", n.Trabajador.OtrosNombres)
 	trab.CreateAttr("LugarTrabajoPais", n.Trabajador.LugarPais)
 	trab.CreateAttr("LugarTrabajoDepartamentoEstado", n.Trabajador.LugarDepartamento)
 	trab.CreateAttr("LugarTrabajoMunicipioCiudad", n.Trabajador.LugarMunicipio)
