@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.12.1] — 2026-12-08
+
+### Fixed
+
+- `payroll`: the name attributes of `ProveedorXML` and `Empleador` (`RazonSocial`,
+  `PrimerApellido`, `SegundoApellido`, `PrimerNombre`, `OtrosNombres`) and the employee's
+  `OtrosNombres` are written only when they have a value. DIAN rejected the first payroll sent to
+  habilitación for writing them empty (rules NIE049, NIE206, NIE208, NIE209, NIE210, NIE212 and
+  NIE213): a company now carries `RazonSocial` alone, as in the documents DIAN accepts.
+
 ## [2.12.0] — 2026-11-29
 
 ### Added
