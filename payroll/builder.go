@@ -219,13 +219,9 @@ func writeBody(parent *etree.Element, n Nomina, version, cune, softwareSC, codig
 	if len(n.FechasPago) == 0 {
 		return errors.New("payroll: FechasPago must not be empty")
 	}
-	fecRetiro := n.FechaRetiro
-	if fecRetiro == "" {
-		fecRetiro = "9999-12-31"
-	}
 	periodo := parent.CreateElement("Periodo")
 	periodo.CreateAttr("FechaIngreso", n.FechaIngreso)
-	periodo.CreateAttr("FechaRetiro", fecRetiro)
+	optAttr(periodo, "FechaRetiro", n.FechaRetiro) // only for an employee who left; DIAN's own documents leave it out
 	periodo.CreateAttr("FechaLiquidacionInicio", n.FechaLiquidacionInicio)
 	periodo.CreateAttr("FechaLiquidacionFin", n.FechaLiquidacionFin)
 	periodo.CreateAttr("TiempoLaborado", strconv.Itoa(n.TiempoLaborado))
