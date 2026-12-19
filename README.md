@@ -219,8 +219,9 @@ What it covers:
 - **The annexes' tables**: document, tax and identification types, fiscal responsibilities, payment methods and terms, units, credit and debit note concepts, discount and charge codes, tax rates, RADIAN events and claim reasons, and the electronic payroll's tables (period, contract, worker type, overtime, incapacity, adjustment note).
 - **Geography**: countries, departments and municipalities (DANE codes).
 - **Yearly and legal values**: UVT, minimum wage, transport allowance, plastic bag tax, withholding rates by period in force, the payroll's withholding table, contribution rates, overtime and surcharge rates by period, working time, ARL rates, Colombia's public holidays, and the social security administrators by PILA code.
+- **Other DIAN and labor tables**: CIIU codes, the economic activities of the occupational risk system, the PILA's contributor tables, banks by CENIT code, the exógena's formats, concepts and thresholds, and the lines of DIAN forms 300, 350 and 220.
 
-In Go, it embeds the JSON and looks it up in memory:
+It is a Go package: it embeds the JSON, reads each catalog the first time it is used and looks it up in memory. Each catalog records the annex or rule it comes from (`CatalogSource`), and `Version` says which release is in use:
 
 ```bash
 go get github.com/movaltech/dian-catalogs/v2
@@ -232,13 +233,10 @@ import catalogs "github.com/movaltech/dian-catalogs/v2"
 ok := catalogs.IsValid(catalogs.Municipalities, "11001")      // validate a code before building
 uvt, _ := catalogs.Get(catalogs.UVT, "2026")                  // uvt.ValueCents
 rates := catalogs.On(catalogs.WithholdingRates, "2026-07-01") // the rows in force on a date
+src, _ := catalogs.CatalogSource(catalogs.UnitMeasures)        // src.Document, src.Reference ("tabla 13.3.6")
 ```
 
-Any other language reads the same JSON files, pinned to a release (never a branch, so a catalog update never changes behavior under you without notice):
-
-```
-https://cdn.jsdelivr.net/gh/movaltech/dian-catalogs@v2.5.0/catalogs/municipalities.json
-```
+Pin its version in `go.mod` (v2.18.0 or later for `CatalogSource` and `Version`) and upgrade deliberately, so a catalog update never changes behavior under you without notice.
 
 ---
 
